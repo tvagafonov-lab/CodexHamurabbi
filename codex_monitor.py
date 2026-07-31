@@ -143,12 +143,46 @@ def _rect_on_screen(x: int, y: int, w: int, h: int, min_overlap: int = 40) -> bo
             and min(y + h, vb) - max(y, vt) >= min_overlap)
 
 
-ROWS = [
-    # (pct_key, reset_key, icon, label_key, window_seconds)
-    ("fh_pct", "fh_reset", "⏱", "row_5h",      5 * 3600),
-    ("wd_pct", "wd_reset", "📅", "row_week",   7 * 86400),
-    ("cr_pct", None,       "💳", "row_credits", 0),
-]
+# Icons for the named rate-limit windows; per-model limits get _MODEL_ICON.
+_KIND_ICONS   = {"row_5h": "⏱", "row_week": "📅"}
+_MODEL_ICON   = "✦"
+_CREDITS_ICON = "💳"
+
+
+def _display_rows(cache: dict, lang: str) -> list:
+    """Unified, ordered list of rows to render: one per rate-limit window in
+    the cache (primary/secondary, then any per-model additional limits) plus
+    a credits row. Single source of truth so _refresh_ui, the tray tooltip
+    and the hover card all render from this instead of re-parsing the cache.
+
+    Each row: {icon, label, pct, reset, window_s, credits, kind}. `reset` is a
+    Unix timestamp or None; `window_s` is the limit window length (for the
+    reset roll-forward); `credits` is the credits dict or None."""
+    out = []
+    for lim in (cache.get("limits") or []):
+        lk = lim.get("label_key")
+        if lk:                              # named window (5h / week)
+            label, icon = i18n.get(lang, lk), _KIND_ICONS.get(lk, "◆")
+        else:                               # per-model limit — label is the model name
+            label, icon = (lim.get("label") or "?"), _MODEL_ICON
+        out.append({"icon": icon, "label": label, "pct": lim.get("pct") or 0,
+                    "reset": lim.get("reset"), "window_s": lim.get("window_s") or 0,
+                    "credits": None, "kind": lim.get("kind")})
+    cr = cache.get("credits")
+    if cr:
+        out.append({"icon": _CREDITS_ICON, "label": i18n.get(lang, "row_credits"),
+                    "pct": 0, "reset": None, "window_s": 0,
+                    "credits": cr, "kind": "credits"})
+    return out
+
+
+def _credits_text(cr: dict) -> str:
+    """Reset-column text for the credits row."""
+    if cr.get("unlimited"):
+        return "∞"
+    if cr.get("has_credits"):
+        return f"{cr.get('balance', 0):.0f}"
+    return "—"
 
 
 # ── Settings ──────────────────────────────────────────────────────────────────
@@ -390,23 +424,25 @@ class CodexHamurabbi:
                               padx=6 if compact else 10)
         self._body.pack(fill="x", pady=(4, 5))
 
+        # One blank row widget per current display row; labels/icons live in
+        # StringVars filled by _refresh_ui, so only a change in the NUMBER of
+        # rows forces a rebuild (handled in _refresh_ui). `or 1` keeps at
+        # least one row so a momentarily empty cache doesn't collapse it.
+        n = len(_display_rows(read_cache(), lang)) or 1
         self._rows_widgets = []
-        for key_pct, key_rst, icon, name_key, _win_s in ROWS:
-            name = i18n.get(lang, name_key)
-            if compact:
-                w = self._make_compact_row(self._body, icon)
-            else:
-                w = self._make_full_row(self._body, icon, name)
+        for _ in range(n):
+            w = self._make_compact_row(self._body) if compact else self._make_full_row(self._body)
             self._rows_widgets.append(w)
 
         x, y = self.root.winfo_x(), self.root.winfo_y()
         self.root.geometry(f"{W}x1+{x}+{y}")
 
-    def _make_full_row(self, parent, icon: str, name: str) -> dict:
+    def _make_full_row(self, parent) -> dict:
         f = tk.Frame(parent, bg=C["bg"])
         f.pack(fill="x", pady=1)
 
-        tk.Label(f, text=f"{icon} {name}", bg=C["bg"], fg=C["muted"],
+        name_var = tk.StringVar(value="")
+        tk.Label(f, textvariable=name_var, bg=C["bg"], fg=C["muted"],
                  font=("Segoe UI", 7), width=12, anchor="w").pack(side="left")
 
         canvas = tk.Canvas(f, height=5, bg=C["bar"],
@@ -422,14 +458,15 @@ class CodexHamurabbi:
         tk.Label(f, textvariable=rst_var, bg=C["bg"], fg=C["muted"],
                  font=("Segoe UI", 7)).pack(side="left", padx=(3, 0))
 
-        return {"mode": "full", "canvas": canvas,
+        return {"mode": "full", "canvas": canvas, "name_var": name_var,
                 "pct_var": pct_var, "pct_lbl": pct_lbl, "rst_var": rst_var}
 
-    def _make_compact_row(self, parent, icon: str) -> dict:
+    def _make_compact_row(self, parent) -> dict:
         f = tk.Frame(parent, bg=C["bg"])
         f.pack(fill="x", pady=1)
 
-        tk.Label(f, text=icon, bg=C["bg"], fg=C["muted"],
+        icon_var = tk.StringVar(value="")
+        tk.Label(f, textvariable=icon_var, bg=C["bg"], fg=C["muted"],
                  font=("Segoe UI", 8), width=2).pack(side="left")
 
         pct_var = tk.StringVar(value="—")
@@ -441,8 +478,8 @@ class CodexHamurabbi:
         tk.Label(f, textvariable=rst_var, bg=C["bg"], fg=C["muted"],
                  font=("Segoe UI", 7)).pack(side="left", padx=(5, 0))
 
-        return {"mode": "compact", "pct_var": pct_var, "pct_lbl": pct_lbl,
-                "rst_var": rst_var}
+        return {"mode": "compact", "icon_var": icon_var, "pct_var": pct_var,
+                "pct_lbl": pct_lbl, "rst_var": rst_var}
 
     def _draw_bar(self, canvas: tk.Canvas, pct: float, color: str):
         canvas.update_idletasks()
@@ -468,22 +505,29 @@ class CodexHamurabbi:
         lang  = self.cfg["lang"]
         now   = datetime.now(tz=timezone.utc)   # single snapshot for the whole tick
 
-        for i, (key_pct, key_rst, icon, name_key, win_s) in enumerate(ROWS):
-            pct = float(cache.get(key_pct, 0))
-            if key_rst is not None and reset_passed(cache.get(key_rst), now):
+        rows = _display_rows(cache, lang)
+
+        # Rebuild widgets only when we have rows AND their count changed (a
+        # per-model limit appeared/disappeared). Guarding on `rows` prevents an
+        # empty cache (0 rows) from looping rebuild ↔ _refresh_ui forever
+        # against _build_content's minimum of one widget.
+        if rows and len(rows) != len(self._rows_widgets):
+            self._rebuild_ui()
+            return
+
+        for i, row in enumerate(rows):
+            pct = float(row["pct"] or 0)
+            if row["reset"] and reset_passed(row["reset"], now):
                 pct = 0.0  # stale cache after window rollover
-            if   key_pct == "fh_pct": self._last_pct_5h = pct
-            elif key_pct == "wd_pct": self._last_pct_wk = pct
+            if   row["kind"] == "primary":   self._last_pct_5h = pct
+            elif row["kind"] == "secondary": self._last_pct_wk = pct
             color = bar_color(pct)
             w     = self._rows_widgets[i]
 
-            if key_rst is None:  # Credits row
-                used    = cache.get("cr_used",  0)
-                limit   = cache.get("cr_limit", 0)
-                curr    = "€" if cache.get("cr_curr") == "EUR" else cache.get("cr_curr", "")
-                rst_txt = f"{used:.2f} / {limit:.2f} {curr}"
+            if row["credits"] is not None:
+                rst_txt = _credits_text(row["credits"])
             else:
-                rst_txt = fmt_reset(cache.get(key_rst), lang, win_s, now)
+                rst_txt = fmt_reset(row["reset"], lang, row["window_s"], now)
 
             if w["mode"] == "dock":
                 self.root.after(30 * i, lambda c=w["canvas"], p=pct, col=color:
@@ -494,8 +538,11 @@ class CodexHamurabbi:
                 w["pct_lbl"].config(fg=pct_color(pct))  # color always by used %
                 w["rst_var"].set(rst_txt)
                 if w["mode"] == "full":
+                    w["name_var"].set(f"{row['icon']} {row['label']}")
                     self.root.after(30 * i, lambda c=w["canvas"], p=pct, col=color:
                                     self._draw_bar(c, p, col))
+                else:  # compact
+                    w["icon_var"].set(row["icon"])
 
         if cache.get("fetched_at"):
             try:
@@ -563,7 +610,7 @@ class CodexHamurabbi:
 
     # ── Dock mode helpers ─────────────────────────────────────────────────────
     def _dock_width(self) -> int:
-        return len(ROWS) * (RING_SIZE + RING_PAD * 2) + 4
+        return len(self._rows_widgets) * (RING_SIZE + RING_PAD * 2) + 4
 
     def _dock_snap_pos(self, w: int, h: int) -> tuple:
         """Y: just above primary-monitor taskbar. X: saved dock_x, or a small
@@ -585,8 +632,9 @@ class CodexHamurabbi:
         """Build the dock strip: one ring canvas per row, no header."""
         self._body = tk.Frame(self.root, bg=C["bg"])
         self._body.pack(fill="both", expand=True)
+        n = len(_display_rows(read_cache(), self.cfg["lang"])) or 1
         self._rows_widgets = []
-        for _key_pct, _key_rst, _icon, _name_key, _win_s in ROWS:
+        for _ in range(n):
             c = tk.Canvas(self._body, width=RING_SIZE, height=RING_SIZE,
                           bg=C["bg"], highlightthickness=0, bd=0)
             c.pack(side="left", padx=RING_PAD, pady=RING_PAD)
@@ -742,19 +790,16 @@ class CodexHamurabbi:
         if now   is None: now   = datetime.now(tz=timezone.utc)
         lang  = self.cfg["lang"]
         lines = ["CodexHamurabbi"]
-        for key_pct, key_rst, icon, name_key, win_s in ROWS:
-            name = i18n.get(lang, name_key)
-            if key_rst is None:
-                used  = cache.get("cr_used",  0)
-                limit = cache.get("cr_limit", 0)
-                curr  = "€" if cache.get("cr_curr") == "EUR" else cache.get("cr_curr", "")
-                lines.append(f"{icon} {name}: {used:.2f} / {limit:.2f} {curr}".rstrip())
+        for row in _display_rows(cache, lang):
+            if row["credits"] is not None:
+                lines.append(f"{row['icon']} {row['label']}: "
+                             f"{_credits_text(row['credits'])}".rstrip())
             else:
-                pct = float(cache.get(key_pct, 0))
-                if reset_passed(cache.get(key_rst), now):
+                pct = float(row["pct"] or 0)
+                if row["reset"] and reset_passed(row["reset"], now):
                     pct = 0.0
-                rst = fmt_reset(cache.get(key_rst), lang, win_s, now)
-                lines.append(f"{icon} {name}: {pct:.0f}%   {rst}")
+                rst = fmt_reset(row["reset"], lang, row["window_s"], now)
+                lines.append(f"{row['icon']} {row['label']}: {pct:.0f}%   {rst}")
         return "\n".join(lines)[:127]   # Win32 tooltip hard cap
 
     def _show_hover_card(self):
@@ -781,25 +826,22 @@ class CodexHamurabbi:
         cache = read_cache()
         lang  = self.cfg["lang"]
         now   = datetime.now(tz=timezone.utc)
-        for key_pct, key_rst, icon, name_key, win_s in ROWS:
-            row = tk.Frame(body, bg=C["bg"])
-            row.pack(fill="x", pady=1)
-            tk.Label(row, text=f"{icon} {i18n.get(lang, name_key)}",
+        for drow in _display_rows(cache, lang):
+            r = tk.Frame(body, bg=C["bg"])
+            r.pack(fill="x", pady=1)
+            tk.Label(r, text=f"{drow['icon']} {drow['label']}",
                      bg=C["bg"], fg=C["muted"], font=("Segoe UI", 8),
                      width=12, anchor="w").pack(side="left")
-            if key_rst is None:
-                used  = cache.get("cr_used",  0)
-                limit = cache.get("cr_limit", 0)
-                curr  = "€" if cache.get("cr_curr") == "EUR" else cache.get("cr_curr", "")
-                tk.Label(row, text=f"{used:.2f} / {limit:.2f} {curr}",
+            if drow["credits"] is not None:
+                tk.Label(r, text=_credits_text(drow["credits"]),
                          bg=C["bg"], fg=C["text"], font=("Segoe UI", 8)).pack(side="left")
             else:
-                pct = float(cache.get(key_pct, 0))
-                if reset_passed(cache.get(key_rst), now):
+                pct = float(drow["pct"] or 0)
+                if drow["reset"] and reset_passed(drow["reset"], now):
                     pct = 0.0
-                tk.Label(row, text=f"{pct:.0f}%", bg=C["bg"], fg=pct_color(pct),
+                tk.Label(r, text=f"{pct:.0f}%", bg=C["bg"], fg=pct_color(pct),
                          font=("Segoe UI", 8, "bold"), width=5, anchor="e").pack(side="left")
-                tk.Label(row, text=fmt_reset(cache.get(key_rst), lang, win_s, now),
+                tk.Label(r, text=fmt_reset(drow["reset"], lang, drow["window_s"], now),
                          bg=C["bg"], fg=C["muted"], font=("Segoe UI", 8)
                          ).pack(side="left", padx=(6, 0))
 

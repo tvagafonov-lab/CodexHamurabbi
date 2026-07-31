@@ -90,6 +90,58 @@ def _cache_has_valid_data() -> bool:
     return isinstance(prev, dict) and "error" not in prev and "fh_pct" in prev
 
 
+_5H_MAX_SECONDS = 6 * 3600   # windows at/under this read as "5h", above as "week"
+
+
+def _window_label_key(secs) -> str:
+    try:
+        return "row_5h" if secs and int(secs) <= _5H_MAX_SECONDS else "row_week"
+    except (TypeError, ValueError):
+        return "row_week"
+
+
+def _parse_limits(data: dict) -> list:
+    """Dynamic row list from the Codex usage payload: the main rate_limit
+    windows (primary/secondary) plus any per-model additional_rate_limits[].
+    Named windows carry an i18n label_key (row_5h / row_week, chosen by window
+    length); model limits carry the model's limit_name as `label`.
+
+    Codex changed shape 2026-07: secondary_window is now null and per-model
+    limits moved into additional_rate_limits[] — mirrors the Claude API's
+    seven_day_* -> limits[] move. We read whatever windows are present."""
+    rows = []
+    rl = data.get("rate_limit") or {}
+    for wkey, kind in (("primary_window", "primary"), ("secondary_window", "secondary")):
+        win = rl.get(wkey)
+        if isinstance(win, dict) and win:
+            secs = win.get("limit_window_seconds")
+            rows.append({"pct": win.get("used_percent") or 0,
+                         "reset": win.get("reset_at"), "window_s": secs,
+                         "label_key": _window_label_key(secs), "kind": kind})
+    for extra in (data.get("additional_rate_limits") or []):
+        win = ((extra.get("rate_limit") or {}).get("primary_window")) or {}
+        if not isinstance(win, dict) or not win:
+            continue
+        rows.append({"pct": win.get("used_percent") or 0,
+                     "reset": win.get("reset_at"),
+                     "window_s": win.get("limit_window_seconds"),
+                     "label": extra.get("limit_name") or "?", "kind": "additional"})
+    return rows
+
+
+def _parse_credits(data: dict) -> dict:
+    """Credits block from the Codex usage payload (balance / has_credits /
+    unlimited). `balance` arrives as a string ('0')."""
+    cr = data.get("credits") or {}
+    try:
+        bal = float(cr.get("balance") or 0)
+    except (TypeError, ValueError):
+        bal = 0.0
+    return {"balance": bal,
+            "has_credits": bool(cr.get("has_credits")),
+            "unlimited": bool(cr.get("unlimited"))}
+
+
 def fetch_and_save() -> dict:
     data, reason = _fetch_usage()
     if data is None:
@@ -105,26 +157,21 @@ def fetch_and_save() -> dict:
             _write_if_changed({"error": "no_data"})
         return {"error": "no_data"}
 
-    rl  = data.get("rate_limit") or {}
-    pri = rl.get("primary_window")   or {}   # 5-hour window
-    sec = rl.get("secondary_window") or {}   # weekly
-    cr  = data.get("credits")        or {}
-
+    pri = (data.get("rate_limit") or {}).get("primary_window") or {}
     result = {
+        "limits":  _parse_limits(data),
+        "credits": _parse_credits(data),
+        "plan":    data.get("plan_type", ""),
+        # legacy primary window — tray icon ring + the cache-valid check below
         "fh_pct":   pri.get("used_percent", 0),
         "fh_reset": pri.get("reset_at"),
-        "wd_pct":   sec.get("used_percent", 0),
-        "wd_reset": sec.get("reset_at"),
-        "cr_pct":   0,
-        "cr_used":  float(cr.get("balance") or 0),
-        "cr_limit": 0,
-        "cr_curr":  "",
-        "plan":     data.get("plan_type", ""),
         "fetched_at": datetime.now(tz=timezone.utc).isoformat(),
     }
 
     _write_if_changed(result)
-    _log(f"ok:    fh={result['fh_pct']} wd={result['wd_pct']} plan={result['plan']}")
+    cr = result["credits"]
+    _log(f"ok:    limits={len(result['limits'])} plan={result['plan']} "
+         f"bal={cr['balance']:.2f} has_credits={cr['has_credits']}")
     return result
 
 
