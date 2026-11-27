@@ -23,7 +23,7 @@ Color-coded progress bars / rings: green → yellow → red as limits approach.
 - **Full** — progress bars + labels + reset countdowns
 - **Compact** — icon + % + time to reset (165 px wide)
 - **Dock** — donut-ring strip (44 px tall) that snaps above the Windows taskbar
-- **Tray** — single status ring in the system tray; left-click for hover card, right-click for menu
+- **Tray** — status icon in the system tray: the outer ring is your main limit (the 5-hour window if your plan has one, otherwise the weekly one), a thinner inner ring right inside it shows the tightest of the other limits and is left out when there is none; left-click for hover card, right-click for menu
 
 Double-click the header to toggle full ↔ compact. Right-click for the full menu (modes, opacity, language, %).
 
