@@ -8,11 +8,42 @@ Double-click header to toggle compact mode. Right-click for settings.
 import tkinter as tk
 import ctypes
 from ctypes import wintypes
-import json, os, time, threading
+import json, os, subprocess, sys, time, threading
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import i18n
 import fetch_codex
+
+# ── Leave the launcher's Job Object (incident 2026-11-27) ─────────────────────
+# Windows keeps every process an app starts inside that app's Job Object, and
+# the app can kill the whole job when it exits. Claude Desktop runs each agent
+# session in its own job: on 2026-11-27 a monitor relaunched from an agent
+# shell (start_monitor.bat) died the second Claude Desktop restarted. So the
+# first start re-execs itself with CREATE_BREAKAWAY_FROM_JOB and exits; the
+# copy (marked by DETACHED_ARG) lives outside the launcher's job, like a
+# Startup-shortcut launch. Only under pythonw.exe — a python.exe debug run
+# keeps its console. If the job forbids breakaway, Popen raises and this
+# process runs on as-is.
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+DETACHED_ARG = "--detached"
+
+
+def _relaunch_outside_job() -> None:
+    if DETACHED_ARG in sys.argv[1:]:
+        return
+    if Path(sys.executable).name.lower() != "pythonw.exe":
+        return
+    script = os.path.abspath(__file__)
+    try:
+        subprocess.Popen([sys.executable, script, DETACHED_ARG],
+                         cwd=os.path.dirname(script),
+                         creationflags=CREATE_BREAKAWAY_FROM_JOB)
+    except OSError:
+        return
+    os._exit(0)
+
+
+_relaunch_outside_job()
 
 # Distinct AppUserModelID so Win11 shell treats this pythonw.exe instance
 # as its own application (separate from any sibling overlay like JCC).
@@ -439,6 +470,11 @@ class CodexHamurabbi:
         self._build_content()
         self._fit_height()
         self._refresh_ui()
+        # Startup breadcrumb: without it the fetch log can't tell a restart
+        # (Startup shortcut, manual relaunch) from a merely late poll.
+        fetch_codex._log(
+            f"init: monitor PID {os.getpid()} started"
+            f"{' (detached)' if DETACHED_ARG in sys.argv[1:] else ''}")
         self._schedule_bg_fetch()
         if self._tray_wanted:
             self.root.after(5_000, self._enter_tray_if_pending)
