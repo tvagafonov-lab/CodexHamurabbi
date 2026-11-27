@@ -3,9 +3,9 @@
 > **The only usage monitor built specifically for the Codex Desktop app (Windows).**
 > No password, no API key — uses the access token Codex Desktop already caches locally.
 
-Compact always-on-top overlay that shows your real-time **Codex usage stats** — 5-hour window, weekly limit, and extra credits — directly on your desktop.
+Compact always-on-top overlay that shows your real-time **Codex usage stats** — exactly the limits your plan has (5-hour window, weekly limit, per-model limits) plus extra credits — directly on your desktop.
 
-<img src="docs/screenshot-full.png" alt="Full mode" width="331"> <img src="docs/screenshot-compact.png" alt="Compact mode" width="206"> <img src="docs/screenshot-dock.png" alt="Dock mode" width="163"> <img src="docs/screenshot-tray.png" alt="Tray icon" width="52">
+<img src="docs/screenshot-full.png" alt="Full mode" width="331"> <img src="docs/screenshot-compact.png" alt="Compact mode" width="206"> <img src="docs/screenshot-dock.png" alt="Dock mode" width="110"> <img src="docs/screenshot-tray.png" alt="Tray icon" width="40">
 
 ---
 
@@ -13,11 +13,12 @@ Compact always-on-top overlay that shows your real-time **Codex usage stats** �
 
 | Metric | Description |
 |---|---|
-| ⏱ **5h window** | 5-hour rolling window usage & time to reset |
+| ⏱ **5h window** | 5-hour rolling window usage & time to reset — only if your plan has one |
 | 📅 **Week** | 7-day total usage & time to reset |
+| ✦ **Model name** | Per-model limit, one row per limit Codex reports for your plan |
 | 💳 **Credits** | Extra credits used / monthly limit |
 
-Color-coded progress bars / rings: green → yellow → red as limits approach.
+Rows follow what Codex reports for your plan: a limit your plan doesn't have is not shown. Color-coded progress bars / rings: green → yellow → red as limits approach.
 
 **Four modes:**
 - **Full** — progress bars + labels + reset countdowns
